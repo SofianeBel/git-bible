@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Git Bible icon">
+  <rect width="512" height="512" rx="80" fill="#2563EB"/>
+  <path d="M156 104h164c38 0 68 30 68 68v236H184c-38 0-68-30-68-68V144c0-22 18-40 40-40z" fill="#FFFFFF"/>
+  <path d="M180 164h132M180 216h152M180 268h104" stroke="#2563EB" stroke-width="24" stroke-linecap="round"/>
+  <path d="M312 332l36 36 68-80" fill="none" stroke="#16A34A" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

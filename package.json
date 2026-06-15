@@ -1,0 +1,22 @@
+{
+  "name": "git-bible",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Codex plugin scripts for safe, convention-driven Git workflows.",
+  "bin": {
+    "git-bible": "./scripts/git-bible.mjs"
+  },
+  "scripts": {
+    "doctor": "node ./scripts/git-bible.mjs doctor",
+    "repo-check": "node ./scripts/git-bible.mjs repo-check",
+    "push-check": "node ./scripts/git-bible.mjs push-check",
+    "merge-check": "node ./scripts/git-bible.mjs merge-check",
+    "conflicts": "node ./scripts/git-bible.mjs conflicts",
+    "install-hooks": "node ./scripts/git-bible.mjs install-hooks",
+    "verify": "node ./scripts/verify-plugin.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

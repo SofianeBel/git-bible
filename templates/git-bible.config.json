@@ -1,0 +1,9 @@
+{
+  "protectedBranches": ["main", "master", "dev", "develop", "release", "production"],
+  "branchTypes": ["feat", "fix", "docs", "test", "refactor", "chore", "perf", "ci", "revert"],
+  "defaultBranch": null,
+  "requireUpstream": true,
+  "requireCleanForPush": false,
+  "requireCleanForMerge": true,
+  "commitMessagePattern": "^(feat|fix|docs|test|refactor|chore|perf|ci|revert)(\\([a-z0-9._-]+\\))?!?: .{1,72}$"
+}

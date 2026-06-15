@@ -1,0 +1,27 @@
+{
+  "name": "git-bible",
+  "version": "0.1.0",
+  "description": "A local Codex plugin for disciplined Git workflows, repo checks, branch logic, push safety, merge readiness, and conflict resolution.",
+  "author": {
+    "name": "Git Bible maintainers"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Git Bible",
+    "shortDescription": "Git workflow doctrine and repo safety checks for Codex.",
+    "longDescription": "Git Bible gives Codex a practical Git operating system: conventions, branch plans, push and merge readiness checks, conflict-resolution playbooks, and optional local hooks powered by MJS scripts.",
+    "developerName": "Git Bible maintainers",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Check this repo before I push.",
+      "Plan a safe branch and merge flow.",
+      "Help resolve these Git conflicts."
+    ],
+    "brandColor": "#2563EB"
+  }
+}
