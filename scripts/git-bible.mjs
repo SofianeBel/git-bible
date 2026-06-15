@@ -18,6 +18,7 @@ const DEFAULT_CONFIG = {
 const HELP = `Git Bible
 
 Usage:
+  node scripts/git-bible.mjs session-start [--github] [--repo owner/name] [--dry-run] [--cwd <path>]
   node scripts/git-bible.mjs doctor [--json] [--cwd <path>]
   node scripts/git-bible.mjs repo-check [--json] [--strict] [--cwd <path>]
   node scripts/git-bible.mjs branch-plan "<task>" [--type feat] [--issue 123] [--json]
@@ -26,14 +27,17 @@ Usage:
   node scripts/git-bible.mjs conflicts [--json] [--cwd <path>]
   node scripts/git-bible.mjs commit-msg <message-file> [--strict] [--json]
   node scripts/git-bible.mjs install-hooks [--force] [--json] [--cwd <path>]
+  node scripts/git-bible.mjs publish-github [--repo owner/name] [--license MIT] [--copyright name] [--visibility public|private] [--dry-run] [--no-push] [--cwd <path>]
 
-Defaults are inspect-only. The only command that writes files is install-hooks.
+Default checks are inspect-only. install-hooks, session-start, and publish-github
+write only when called explicitly; use --dry-run to inspect publish/startup plans.
 `;
 
 function parseArgs(rawArgs) {
   const positionals = [];
   const flags = new Set();
   const values = {};
+  const valueKeys = new Set(["cwd", "type", "issue", "repo", "license", "copyright", "visibility", "remote", "name"]);
 
   for (let index = 0; index < rawArgs.length; index += 1) {
     const arg = rawArgs[index];
@@ -49,7 +53,7 @@ function parseArgs(rawArgs) {
     }
 
     const next = rawArgs[index + 1];
-    if (["cwd", "type", "issue"].includes(key) && next && !next.startsWith("--")) {
+    if (valueKeys.has(key) && next && !next.startsWith("--")) {
       values[key] = next;
       index += 1;
       continue;
@@ -80,6 +84,430 @@ function runGit(args, cwd) {
 
 function unique(values) {
   return [...new Set(values.filter(Boolean))];
+}
+
+function hasHead(root) {
+  return runGit(["rev-parse", "--verify", "HEAD"], root).ok;
+}
+
+function gitConfig(root, key) {
+  const result = runGit(["config", "--get", key], root);
+  return result.ok && result.stdout ? result.stdout : null;
+}
+
+function splitLines(text) {
+  return text ? text.split(/\r?\n/).filter(Boolean) : [];
+}
+
+function listUntracked(root) {
+  const result = runGit(["ls-files", "--others", "--exclude-standard"], root);
+  return result.ok ? splitLines(result.stdout) : [];
+}
+
+function readJsonFile(file) {
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+function findLicenseFile(root) {
+  for (const name of ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"]) {
+    if (fs.existsSync(path.join(root, name))) {
+      return name;
+    }
+  }
+
+  return null;
+}
+
+function normalizeLicenseId(value) {
+  if (!value) {
+    return null;
+  }
+
+  const normalized = String(value).trim();
+  if (/^(none|unlicensed)$/i.test(normalized)) {
+    return "UNLICENSED";
+  }
+
+  if (/^mit$/i.test(normalized)) {
+    return "MIT";
+  }
+
+  return normalized;
+}
+
+function licenseText(licenseId, holder) {
+  const year = new Date().getFullYear();
+
+  if (licenseId === "MIT") {
+    return `MIT License
+
+Copyright (c) ${year} ${holder}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`;
+  }
+
+  return null;
+}
+
+function packageName(root) {
+  try {
+    const parsed = readJsonFile(path.join(root, "package.json"));
+    return typeof parsed?.name === "string" ? parsed.name : null;
+  } catch {
+    return null;
+  }
+}
+
+function repoNameFromRoot(root, opts) {
+  const explicit = opts.values.name;
+  if (explicit) {
+    return slugify(explicit);
+  }
+
+  const pkgName = packageName(root);
+  if (pkgName) {
+    const lastSegment = pkgName.split("/").pop();
+    return slugify(lastSegment);
+  }
+
+  return slugify(path.basename(root));
+}
+
+function normalizeGithubRepo(value) {
+  if (!value) {
+    return null;
+  }
+
+  const trimmed = String(value).trim();
+  const https = trimmed.match(/^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  if (https) {
+    return `${https[1]}/${https[2]}`;
+  }
+
+  const ssh = trimmed.match(/^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i);
+  if (ssh) {
+    return `${ssh[1]}/${ssh[2]}`;
+  }
+
+  const slug = trimmed.match(/^([^/\s]+)\/([^/\s]+)$/);
+  return slug ? `${slug[1]}/${slug[2].replace(/\.git$/i, "")}` : null;
+}
+
+function githubRepoFromRemote(remoteUrl) {
+  return normalizeGithubRepo(remoteUrl);
+}
+
+function githubRemoteUrl(repoSlug) {
+  return `https://github.com/${repoSlug}.git`;
+}
+
+function commandAvailable(command) {
+  return spawnSync(command, ["--version"], {
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true
+  }).status === 0;
+}
+
+function ghUser(root) {
+  const result = spawnSync("gh", ["api", "user", "--jq", ".login"], {
+    cwd: root,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true
+  });
+
+  return result.status === 0 && result.stdout.trim() ? result.stdout.trim() : null;
+}
+
+function remoteUrl(root, remoteName) {
+  const result = runGit(["remote", "get-url", remoteName], root);
+  return result.ok && result.stdout ? result.stdout : null;
+}
+
+function visibilityFromOpts(opts) {
+  if (opts.values.visibility) {
+    return opts.values.visibility === "private" ? "private" : "public";
+  }
+
+  if (opts.flags.has("private")) {
+    return "private";
+  }
+
+  return "public";
+}
+
+function appendMissingLines(existing, requiredLines) {
+  const currentLines = existing ? existing.replace(/\r\n/g, "\n").split("\n") : [];
+  const present = new Set(currentLines.map((line) => line.trim()));
+  const missing = requiredLines.filter((line) => !present.has(line));
+  if (missing.length === 0) {
+    return null;
+  }
+
+  const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
+  return `${existing ?? ""}${prefix}${missing.join("\n")}\n`;
+}
+
+function plannedWrite(file, content, group) {
+  return { file, content, group };
+}
+
+function publishPrepPlan(root, opts) {
+  const blockers = [];
+  const warnings = [];
+  const writes = [];
+  const plannedFiles = [];
+  const commitMap = new Map();
+  const packagePath = path.join(root, "package.json");
+  let packageData = null;
+
+  try {
+    packageData = readJsonFile(packagePath);
+  } catch (error) {
+    blockers.push(`Could not parse package.json: ${error.message}`);
+  }
+
+  const licenseFile = findLicenseFile(root);
+  const requestedLicense = normalizeLicenseId(opts.values.license);
+  const detectedLicense = normalizeLicenseId(packageData?.license);
+  const licenseId = requestedLicense ?? detectedLicense ?? (licenseFile ? null : "MIT");
+  const holder = opts.values.copyright
+    ?? (typeof packageData?.author === "string" ? packageData.author : packageData?.author?.name)
+    ?? gitConfig(root, "user.name")
+    ?? "Project maintainers";
+
+  if (!licenseFile && licenseId && licenseId !== "UNLICENSED") {
+    const text = licenseText(licenseId, holder);
+    if (!text) {
+      blockers.push(`Unsupported license "${licenseId}". Use MIT or add a LICENSE file manually.`);
+    } else {
+      writes.push(plannedWrite("LICENSE", text, "license"));
+      plannedFiles.push("LICENSE");
+    }
+  }
+
+  if (packageData && licenseId && licenseId !== "UNLICENSED" && !packageData.license) {
+    packageData.license = licenseId;
+    writes.push(plannedWrite("package.json", `${JSON.stringify(packageData, null, 2)}\n`, "license"));
+    plannedFiles.push("package.json");
+  }
+
+  const gitignorePath = path.join(root, ".gitignore");
+  const gitignoreText = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, "utf8") : "";
+  const nextGitignore = appendMissingLines(gitignoreText, [
+    "node_modules/",
+    "*.log",
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "coverage/",
+    "dist/",
+    "build/"
+  ]);
+  if (nextGitignore !== null) {
+    writes.push(plannedWrite(".gitignore", nextGitignore, "hygiene"));
+    plannedFiles.push(".gitignore");
+  }
+
+  const attributesPath = path.join(root, ".gitattributes");
+  const attributesText = fs.existsSync(attributesPath) ? fs.readFileSync(attributesPath, "utf8") : "";
+  const nextAttributes = appendMissingLines(attributesText, [
+    "* text=auto",
+    "*.mjs text eol=lf",
+    "*.md text eol=lf",
+    "*.json text eol=lf"
+  ]);
+  if (nextAttributes !== null) {
+    writes.push(plannedWrite(".gitattributes", nextAttributes, "hygiene"));
+    plannedFiles.push(".gitattributes");
+  }
+
+  for (const write of writes) {
+    if (!commitMap.has(write.group)) {
+      commitMap.set(write.group, []);
+    }
+    commitMap.get(write.group).push(write.file);
+  }
+
+  const commitPlan = [];
+  if (commitMap.has("license")) {
+    commitPlan.push({
+      message: "docs: add license",
+      files: unique(commitMap.get("license"))
+    });
+  }
+  if (commitMap.has("hygiene")) {
+    commitPlan.push({
+      message: "chore: add publish hygiene files",
+      files: unique(commitMap.get("hygiene"))
+    });
+  }
+
+  if (!requestedLicense && !detectedLicense && !licenseFile) {
+    warnings.push("No license was detected. Defaulting to MIT for autonomous GitHub publishing.");
+  }
+
+  return {
+    ok: blockers.length === 0,
+    blockers,
+    warnings,
+    license: licenseId ?? detectedLicense ?? (licenseFile ? "detected-file" : null),
+    licenseFile: licenseFile ?? (writes.some((write) => write.file === "LICENSE") ? "LICENSE" : null),
+    plannedFiles: unique(plannedFiles),
+    writes,
+    commitPlan
+  };
+}
+
+function writePublishPrep(root, prep) {
+  for (const write of prep.writes) {
+    fs.writeFileSync(path.join(root, write.file), write.content, "utf8");
+  }
+}
+
+function commitExactFiles(root, message, files) {
+  if (files.length === 0) {
+    return { message, files, skipped: true, reason: "no files" };
+  }
+
+  const add = runGit(["add", "--", ...files], root);
+  if (!add.ok) {
+    return { message, files, ok: false, error: add.stderr || add.stdout };
+  }
+
+  const diff = runGit(["diff", "--cached", "--quiet", "--", ...files], root);
+  if (diff.status === 0) {
+    return { message, files, skipped: true, reason: "no staged changes" };
+  }
+
+  const commit = runGit(["commit", "-m", message], root);
+  return {
+    message,
+    files,
+    ok: commit.ok,
+    hash: commit.ok ? runGit(["rev-parse", "--short", "HEAD"], root).stdout : null,
+    error: commit.ok ? null : commit.stderr || commit.stdout
+  };
+}
+
+function baselineCommitPlan(root) {
+  if (hasHead(root)) {
+    return null;
+  }
+
+  const files = listUntracked(root);
+  if (files.length === 0) {
+    return null;
+  }
+
+  return {
+    message: "chore: import project",
+    files
+  };
+}
+
+function resolveGithub(root, opts, dryRun) {
+  const remoteName = opts.values.remote ?? "origin";
+  const existingRemote = remoteUrl(root, remoteName);
+  let repoSlug = normalizeGithubRepo(opts.values.repo) ?? githubRepoFromRemote(existingRemote);
+  const blockers = [];
+  const warnings = [];
+
+  if (!repoSlug) {
+    const owner = dryRun ? "example" : commandAvailable("gh") ? ghUser(root) : null;
+    if (owner) {
+      repoSlug = `${owner}/${repoNameFromRoot(root, opts)}`;
+    } else {
+      blockers.push("Could not resolve GitHub owner. Pass --repo owner/name or authenticate the gh CLI.");
+    }
+  }
+
+  const resolvedRemoteUrl = existingRemote ?? (repoSlug ? githubRemoteUrl(repoSlug) : null);
+  if (!existingRemote && !dryRun && !commandAvailable("gh")) {
+    blockers.push("gh CLI is required to create or attach the GitHub repository automatically.");
+  }
+
+  return {
+    ok: blockers.length === 0,
+    blockers,
+    warnings,
+    repo: repoSlug,
+    remoteName,
+    remoteUrl: resolvedRemoteUrl,
+    existingRemote,
+    visibility: visibilityFromOpts(opts),
+    createCommand: existingRemote || !repoSlug
+      ? null
+      : `gh repo create ${repoSlug} --${visibilityFromOpts(opts)} --source ${shQuote(root)} --remote ${remoteName}`
+  };
+}
+
+function ensureGithubRemote(root, github) {
+  if (github.existingRemote) {
+    return { ok: true, action: "existing", remoteUrl: github.existingRemote };
+  }
+
+  const view = spawnSync("gh", ["repo", "view", github.repo], {
+    cwd: root,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true
+  });
+
+  if (view.status === 0) {
+    const add = runGit(["remote", "add", github.remoteName, github.remoteUrl], root);
+    return {
+      ok: add.ok,
+      action: "added-existing",
+      remoteUrl: github.remoteUrl,
+      error: add.ok ? null : add.stderr || add.stdout
+    };
+  }
+
+  const create = spawnSync("gh", [
+    "repo",
+    "create",
+    github.repo,
+    `--${github.visibility}`,
+    "--source",
+    root,
+    "--remote",
+    github.remoteName
+  ], {
+    cwd: root,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true
+  });
+
+  return {
+    ok: create.status === 0,
+    action: "created",
+    remoteUrl: github.remoteUrl,
+    error: create.status === 0 ? null : create.stderr || create.stdout
+  };
 }
 
 function resolveCwd(opts) {
@@ -770,6 +1198,292 @@ exec ${shQuote(nodePath)} ${shQuote(sourcePath)} "$@"
   };
 }
 
+function sessionStart(opts) {
+  const cwd = resolveCwd(opts);
+  const dryRun = opts.flags.has("dry-run");
+  let repo = getRepo(cwd);
+  const next = [];
+
+  if (!repo.inside) {
+    const initCommand = "git init -b main";
+    if (!dryRun) {
+      if (!fs.existsSync(cwd)) {
+        return {
+          command: "session-start",
+          ok: false,
+          blocked: true,
+          dryRun,
+          cwd,
+          repo: { inside: false, cwd },
+          init: { planned: false },
+          blockers: [`Path does not exist: ${cwd}`],
+          warnings: [],
+          next: ["Create the project directory first."]
+        };
+      }
+
+      const init = runGit(["init", "-b", "main"], cwd);
+      if (!init.ok) {
+        return {
+          command: "session-start",
+          ok: false,
+          blocked: true,
+          dryRun,
+          cwd,
+          repo: { inside: false, cwd },
+          init: { planned: true, command: initCommand },
+          blockers: [init.stderr || init.stdout || "git init failed"],
+          warnings: [],
+          next: ["Fix the Git initialization error before continuing."]
+        };
+      }
+
+      repo = getRepo(cwd);
+    }
+
+    next.push(initCommand);
+  }
+
+  if (opts.flags.has("github")) {
+    const publish = publishGithub(opts);
+    return {
+      command: "session-start",
+      ok: publish.ok,
+      blocked: publish.blocked,
+      dryRun,
+      cwd,
+      repo: repo.inside
+        ? { inside: true, root: repo.root }
+        : { inside: false, cwd },
+      init: {
+        planned: !repo.inside || next.includes("git init -b main"),
+        command: next.includes("git init -b main") ? "git init -b main" : null
+      },
+      github: publish,
+      blockers: publish.blockers,
+      warnings: publish.warnings,
+      next: publish.next
+    };
+  }
+
+  if (repo.inside) {
+    const report = repoCheck(opts);
+    return {
+      command: "session-start",
+      ok: report.ok,
+      blocked: report.blocked,
+      dryRun,
+      cwd,
+      repo: {
+        inside: true,
+        root: report.root,
+        branch: report.branch,
+        dirty: report.dirty,
+        upstream: report.upstream,
+        conflicts: report.conflicts
+      },
+      init: { planned: false },
+      blockers: report.blockers,
+      warnings: report.warnings,
+      next: [
+        ...next,
+        "Ask whether the user wants GitHub publishing.",
+        "If yes, run git-bible publish-github."
+      ]
+    };
+  }
+
+  return {
+    command: "session-start",
+    ok: true,
+    blocked: false,
+    dryRun,
+    cwd,
+    repo: { inside: false, cwd },
+    init: { planned: true, command: "git init -b main" },
+    blockers: [],
+    warnings: [],
+    next: [
+      ...next,
+      "Ask whether the user wants GitHub publishing.",
+      "If yes, run git-bible publish-github."
+    ]
+  };
+}
+
+function publishGithub(opts) {
+  const dryRun = opts.flags.has("dry-run");
+  const cwd = resolveCwd(opts);
+  const repo = getRepo(cwd);
+
+  if (!repo.inside) {
+    return {
+      command: "publish-github",
+      ok: false,
+      blocked: true,
+      dryRun,
+      cwd,
+      blockers: ["This path is not a Git repository. Run session-start first."],
+      warnings: [],
+      next: ["git-bible session-start"]
+    };
+  }
+
+  const report = repoCheck(opts);
+  if (report.blockers.length > 0) {
+    return {
+      ...report,
+      command: "publish-github",
+      dryRun,
+      ok: false,
+      blocked: true,
+      next: ["Resolve repo blockers before publishing."]
+    };
+  }
+
+  const headExists = hasHead(repo.root);
+  if (headExists && report.dirty) {
+    return {
+      command: "publish-github",
+      ok: false,
+      blocked: true,
+      dryRun,
+      cwd,
+      root: repo.root,
+      branch: report.branch,
+      blockers: ["Existing uncommitted work is present. Commit or stash it before publish-github."],
+      warnings: [],
+      next: ["Run git status --short and commit unrelated work first."]
+    };
+  }
+
+  const baseline = baselineCommitPlan(repo.root);
+  const prep = publishPrepPlan(repo.root, opts);
+  const github = resolveGithub(repo.root, opts, dryRun);
+  const blockers = [...prep.blockers, ...github.blockers];
+  const warnings = [...prep.warnings, ...github.warnings];
+  const commits = [];
+  const next = [];
+
+  if (baseline) {
+    commits.push(baseline);
+  }
+
+  commits.push(...prep.commitPlan);
+
+  if (blockers.length > 0) {
+    return {
+      command: "publish-github",
+      ok: false,
+      blocked: true,
+      dryRun,
+      cwd,
+      root: repo.root,
+      branch: report.branch,
+      prep: {
+        ...prep,
+        writes: undefined
+      },
+      github,
+      blockers,
+      warnings,
+      next: ["Resolve blockers before publishing."]
+    };
+  }
+
+  let baselineResult = null;
+  const commitResults = [];
+  let remoteResult = null;
+  let pushResult = null;
+
+  if (dryRun) {
+    if (!github.existingRemote && github.createCommand) {
+      next.push(github.createCommand);
+    }
+  } else {
+    if (baseline) {
+      baselineResult = commitExactFiles(repo.root, baseline.message, baseline.files);
+      if (!baselineResult.ok && !baselineResult.skipped) {
+        blockers.push(baselineResult.error || "Baseline commit failed.");
+      }
+    }
+
+    if (blockers.length === 0) {
+      writePublishPrep(repo.root, prep);
+      for (const commit of prep.commitPlan) {
+        const result = commitExactFiles(repo.root, commit.message, commit.files);
+        commitResults.push(result);
+        if (!result.ok && !result.skipped) {
+          blockers.push(result.error || `Commit failed: ${commit.message}`);
+          break;
+        }
+      }
+    }
+
+    if (blockers.length === 0) {
+      remoteResult = ensureGithubRemote(repo.root, github);
+      if (!remoteResult.ok) {
+        blockers.push(remoteResult.error || "Could not create or attach the GitHub remote.");
+      }
+    }
+  }
+
+  const branch = getBranch(repo.root);
+  const upstream = getUpstream(repo.root);
+  const pushCommand = upstream ? "git push" : `git push -u ${github.remoteName} ${branch.name ?? "HEAD"}`;
+
+  if (!opts.flags.has("no-push")) {
+    next.push(pushCommand);
+    if (!dryRun && blockers.length === 0) {
+      const pushArgs = upstream ? ["push"] : ["push", "-u", github.remoteName, branch.name ?? "HEAD"];
+      const pushed = runGit(pushArgs, repo.root);
+      pushResult = {
+        ok: pushed.ok,
+        command: pushCommand,
+        error: pushed.ok ? null : pushed.stderr || pushed.stdout
+      };
+      if (!pushed.ok) {
+        blockers.push(pushResult.error || "git push failed.");
+      }
+    }
+  }
+
+  const cleanReport = dryRun ? report : repoCheck(opts);
+  return {
+    command: "publish-github",
+    ok: blockers.length === 0,
+    blocked: blockers.length > 0,
+    dryRun,
+    cwd,
+    root: repo.root,
+    branch: branch.name,
+    prep: {
+      license: prep.license,
+      licenseFile: prep.licenseFile,
+      plannedFiles: prep.plannedFiles,
+      baselineCommit: baseline,
+      commitPlan: commits
+    },
+    github: {
+      repo: github.repo,
+      remoteName: github.remoteName,
+      remoteUrl: github.remoteUrl,
+      visibility: github.visibility,
+      createCommand: github.createCommand,
+      remoteResult
+    },
+    commits: {
+      baseline: baselineResult,
+      prep: commitResults
+    },
+    push: pushResult,
+    dirty: cleanReport.dirty,
+    blockers,
+    warnings,
+    next: blockers.length > 0 ? ["Resolve blockers before publishing."] : next
+  };
+}
+
 function doctor(opts) {
   const repo = repoCheck(opts);
   if (!repo.root) {
@@ -879,6 +1593,9 @@ function main() {
     case "-h":
       process.stdout.write(HELP);
       return 0;
+    case "session-start":
+      report = sessionStart(opts);
+      break;
     case "doctor":
       report = doctor(opts);
       break;
@@ -902,6 +1619,9 @@ function main() {
       break;
     case "install-hooks":
       report = installHooks(opts);
+      break;
+    case "publish-github":
+      report = publishGithub(opts);
       break;
     default:
       report = {

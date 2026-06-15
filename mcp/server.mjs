@@ -9,6 +9,20 @@ const cliPath = path.join(pluginRoot, "scripts", "git-bible.mjs");
 
 const tools = [
   {
+    name: "git_bible_session_start",
+    description: "Start a repo-aware session: detect Git state, initialize a standalone repo when missing, and optionally plan GitHub publishing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Project path. Defaults to the MCP process cwd." },
+        github: { type: "boolean", description: "Plan GitHub publishing after the session check." },
+        repo: { type: "string", description: "GitHub owner/repo for publishing." },
+        dryRun: { type: "boolean", default: false }
+      }
+    },
+    command: "session-start"
+  },
+  {
     name: "git_bible_repo_check",
     description: "Inspect repo root, branch, upstream, dirty state, conflicts, and protected branch status.",
     inputSchema: {
@@ -78,6 +92,23 @@ const tools = [
       }
     },
     command: "conflicts"
+  },
+  {
+    name: "git_bible_publish_github",
+    description: "Prepare a repo for GitHub, create atomic prep commits, create or attach the GitHub remote, and push.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        repo: { type: "string", description: "GitHub owner/repo. If omitted, the gh user and package/folder name are used." },
+        license: { type: "string", default: "MIT" },
+        copyright: { type: "string" },
+        visibility: { type: "string", enum: ["public", "private"], default: "public" },
+        dryRun: { type: "boolean", default: false },
+        noPush: { type: "boolean", default: false }
+      }
+    },
+    command: "publish-github"
   }
 ];
 
@@ -96,6 +127,34 @@ function runCli(command, args = {}) {
 
   if (args.cwd) {
     cliArgs.push("--cwd", args.cwd);
+  }
+
+  if (args.repo) {
+    cliArgs.push("--repo", args.repo);
+  }
+
+  if (args.license) {
+    cliArgs.push("--license", args.license);
+  }
+
+  if (args.copyright) {
+    cliArgs.push("--copyright", args.copyright);
+  }
+
+  if (args.visibility) {
+    cliArgs.push("--visibility", args.visibility);
+  }
+
+  if (args.github) {
+    cliArgs.push("--github");
+  }
+
+  if (args.dryRun) {
+    cliArgs.push("--dry-run");
+  }
+
+  if (args.noPush) {
+    cliArgs.push("--no-push");
   }
 
   const result = spawnSync(process.execPath, cliArgs, {
