@@ -71,6 +71,40 @@ spawnSync("git", ["config", "user.email", "maintainer@example.com"], { cwd: publ
 fs.writeFileSync(path.join(publishRepo, "README.md"), "# Demo Package\n", "utf8");
 fs.writeFileSync(path.join(publishRepo, "package.json"), `${JSON.stringify({ name: "demo-package", version: "0.1.0" }, null, 2)}\n`, "utf8");
 
+const sessionRepo = fs.mkdtempSync(path.join(os.tmpdir(), "git-bible-session-"));
+fs.writeFileSync(path.join(sessionRepo, "README.md"), "# New Project\n", "utf8");
+
+const sessionResult = spawnSync(process.execPath, [
+  cli,
+  "session-start",
+  "--cwd",
+  sessionRepo,
+  "--dry-run",
+  "--json"
+], {
+  cwd: pluginRoot,
+  encoding: "utf8",
+  shell: false,
+  windowsHide: true
+});
+
+if (sessionResult.status !== 0) {
+  fail(`session-start dry run exited ${sessionResult.status}`);
+} else {
+  try {
+    const report = JSON.parse(sessionResult.stdout);
+    if (report.command !== "session-start") fail("session-start report has wrong command");
+    if (!report.dryRun) fail("session-start report must mark dry-run");
+    if (report.repo?.inside !== false) fail("session-start must detect a non-Git project");
+    if (!report.init?.planned) fail("session-start must plan repo initialization");
+    if (!report.next?.some((step) => step.includes("git init -b main"))) {
+      fail("session-start must report the init command");
+    }
+  } catch (error) {
+    fail(`could not parse session-start JSON: ${error.message}`);
+  }
+}
+
 const publishResult = spawnSync(process.execPath, [
   cli,
   "publish-github",
@@ -115,6 +149,7 @@ if (publishResult.status !== 0) {
 
 fs.rmSync(tmp, { recursive: true, force: true });
 fs.rmSync(publishRepo, { recursive: true, force: true });
+fs.rmSync(sessionRepo, { recursive: true, force: true });
 
 if (!process.exitCode) {
   process.stdout.write("verify-plugin: ok\n");
