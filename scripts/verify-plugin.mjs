@@ -64,7 +64,57 @@ for (const [cmd, args] of checks) {
   }
 }
 
+const publishRepo = fs.mkdtempSync(path.join(os.tmpdir(), "git-bible-publish-"));
+spawnSync("git", ["init", "-b", "main"], { cwd: publishRepo, encoding: "utf8", shell: false, windowsHide: true });
+spawnSync("git", ["config", "user.name", "Example Maintainer"], { cwd: publishRepo, encoding: "utf8", shell: false, windowsHide: true });
+spawnSync("git", ["config", "user.email", "maintainer@example.com"], { cwd: publishRepo, encoding: "utf8", shell: false, windowsHide: true });
+fs.writeFileSync(path.join(publishRepo, "README.md"), "# Demo Package\n", "utf8");
+fs.writeFileSync(path.join(publishRepo, "package.json"), `${JSON.stringify({ name: "demo-package", version: "0.1.0" }, null, 2)}\n`, "utf8");
+
+const publishResult = spawnSync(process.execPath, [
+  cli,
+  "publish-github",
+  "--cwd",
+  publishRepo,
+  "--repo",
+  "example/demo-package",
+  "--license",
+  "MIT",
+  "--copyright",
+  "Example Maintainer",
+  "--dry-run",
+  "--json"
+], {
+  cwd: pluginRoot,
+  encoding: "utf8",
+  shell: false,
+  windowsHide: true
+});
+
+if (publishResult.status !== 0) {
+  fail(`publish-github dry run exited ${publishResult.status}`);
+} else {
+  try {
+    const report = JSON.parse(publishResult.stdout);
+    if (report.command !== "publish-github") fail("publish-github report has wrong command");
+    if (!report.dryRun) fail("publish-github report must mark dry-run");
+    if (!report.prep?.plannedFiles?.includes("LICENSE")) fail("publish-github must plan LICENSE creation");
+    if (!report.prep?.commitPlan?.some((commit) => commit.message === "docs: add license")) {
+      fail("publish-github must plan an atomic license commit");
+    }
+    if (!report.github?.remoteUrl?.includes("github.com/example/demo-package.git")) {
+      fail("publish-github must plan the GitHub remote URL");
+    }
+    if (!report.next?.some((step) => step.includes("git push -u origin main"))) {
+      fail("publish-github must plan the first push command");
+    }
+  } catch (error) {
+    fail(`could not parse publish-github JSON: ${error.message}`);
+  }
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
+fs.rmSync(publishRepo, { recursive: true, force: true });
 
 if (!process.exitCode) {
   process.stdout.write("verify-plugin: ok\n");
